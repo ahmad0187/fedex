@@ -39,7 +39,11 @@ mkdir -p downloads
 echo "== systemd units"
 cp deploy/fedex-monitor.service /etc/systemd/system/
 cp groundcloud/systemd/groundcloud-monitor.service groundcloud/systemd/groundcloud-monitor.timer /etc/systemd/system/
+if grep -q -E '^MFA_SMS_TOKEN=.+' .env; then
+  cp deploy/mfa-receiver.service /etc/systemd/system/
+fi
 systemctl daemon-reload
+if [ -f /etc/systemd/system/mfa-receiver.service ]; then systemctl enable --now mfa-receiver.service; fi
 systemctl enable --now fedex-monitor.service
 systemctl enable --now groundcloud-monitor.timer
 

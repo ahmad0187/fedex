@@ -1,0 +1,14 @@
+[Unit]
+Description=FedEx PurpleID SMS code receiver
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/fedex
+EnvironmentFile=/root/fedex/.env
+ExecStart=/root/fedex/venv/bin/python3 /root/fedex/mfa_receiver.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

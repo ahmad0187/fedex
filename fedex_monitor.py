@@ -480,6 +480,98 @@ def _dump_login_page(page, log) -> None:
         log(f"Could not save the login page HTML: {e!r}")
 
 
+MFA_CODE_PATH = HERE / "mfa_code.json"
+_MFA_TEXT = re.compile(r"verify with your phone|receive a code|verification code|"
+                       r"enter (the )?code|text message|sms", re.I)
+
+
+def _read_fresh_mfa_code(since: float) -> Optional[str]:
+    """Latest SMS code saved by mfa_receiver.py, only if it arrived after `since`."""
+    try:
+        import json
+        d = json.loads(MFA_CODE_PATH.read_text())
+        if float(d.get("ts", 0)) >= since:
+            return str(d["code"])
+    except Exception:
+        pass
+    return None
+
+
+def handle_mfa(page, log, wait_sec: int = 90) -> bool:
+    """If Okta/PurpleID is now asking for an SMS verification code, request it, wait for
+    mfa_receiver.py to deliver it (iPhone Shortcut -> server), type it in and verify.
+    Returns True if it submitted a code. Does nothing (False) when no MFA page is shown,
+    so the normal login path is unchanged. If the code never arrives, posts a Slack
+    notice instead of failing silently."""
+    try:
+        body = page.locator("body").inner_text(timeout=3000)
+    except Exception:
+        return False
+    if "okta.com" not in page.url or not _MFA_TEXT.search(body):
+        return False
+    log("Okta is asking for a verification code (2FA).")
+    started = time.time() - 3  # a code that landed just before we clicked still counts
+    scope = find_login_scope(page, log, wait_sec=2)
+
+    # Some Okta pages need a "Receive a code via SMS" button pressed before the text is sent.
+    try:
+        send = scope.get_by_role("button", name=re.compile(r"receive a code|send code|get a code|send me", re.I)).first
+        if send.count() == 0:
+            send = scope.locator('input[type="submit"][value*="eceive" i], a:has-text("Receive a code")').first
+        if send.count() > 0:
+            started = time.time() - 3
+            send.click(timeout=8000)
+            page.wait_for_timeout(1500)
+    except Exception as e:
+        log(f"Could not click the 'send code' button (may not be needed): {e!r}")
+
+    code = None
+    deadline = time.time() + wait_sec
+    while time.time() < deadline:
+        code = _read_fresh_mfa_code(started)
+        if code:
+            break
+        page.wait_for_timeout(1000)
+    if not code:
+        log(f"No SMS code arrived within {wait_sec}s.")
+        _dump_login_page(page, log)
+        try:
+            send_slack("⚠️ FedEx monitor is waiting for a verification (2FA) code and none arrived. "
+                       "Check the iPhone Shortcut / receiver.")
+        except Exception:
+            pass
+        return False
+    log("SMS code received; entering it.")
+    try:
+        scope = find_login_scope(page, log, wait_sec=5)
+        field = scope.locator(
+            'input[name="credentials.passcode"], input[autocomplete="one-time-code"], '
+            'input[name*="code" i], input[name*="passcode" i], input[type="tel"], input[type="text"]'
+        ).first
+        field.fill(code, timeout=8000)
+        # Ask Okta to remember this browser so it prompts for a code less often.
+        try:
+            box = scope.get_by_label(re.compile(r"remember", re.I)).first
+            if box.count() > 0 and not box.is_checked():
+                box.check(timeout=3000)
+        except Exception:
+            pass
+        btn = scope.get_by_role("button", name=re.compile(r"verify|submit|sign\s*in|next", re.I)).first
+        if btn.count() == 0:
+            btn = scope.locator('input[type="submit"]').first
+        btn.click(timeout=8000)
+        page.wait_for_timeout(5000)
+        try:
+            MFA_CODE_PATH.unlink()  # one-time code: never reuse
+        except Exception:
+            pass
+        return True
+    except Exception as e:
+        log(f"Entering the 2FA code failed: {e!r}")
+        _dump_login_page(page, log)
+        return False
+
+
 def attempt_credential_login(page, log) -> bool:
     """If FEDEX_USERNAME / FEDEX_PASSWORD are set, tries to fill and submit FedEx's
     login form. Returns True if that got past the password screen. These selectors
@@ -527,6 +619,7 @@ def attempt_credential_login(page, log) -> bool:
             submit = scope.locator('input[type="submit"], #okta-signin-submit').first
         submit.click(timeout=8000)
         page.wait_for_timeout(4000)
+        handle_mfa(page, log)  # no-op unless Okta is asking for an SMS code
     except Exception as e:
         log(f"Automatic login attempt raised an error: {e!r}")
         return False
