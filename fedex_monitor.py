@@ -81,6 +81,10 @@ FAILURE_ALERT_COOLDOWN_MIN = 120  # don't spam Slack more than once every 2h on 
 # Set when Okta answers "Unable to sign in" to our username/password -- retrying a
 # rejected password only risks locking the account, so --watch stops and waits for .env.
 CREDENTIALS_REJECTED = False
+# Set when the 2FA step could not be completed (SMS limit reached, no code arrived, or the
+# code could not be entered). Every retry would request ANOTHER text and push FedEx further
+# into its "limit of sms requests" block, so --watch stops and waits instead of looping.
+MFA_BLOCKED = False
 
 LOGIN_RETRY_BACKOFF_SEC = 120  # gap between retried logins in --watch mode (see
 # login_with_retries() -- was 60s; widened 2026-10-19 after console diagnostics
@@ -509,6 +513,16 @@ def handle_mfa(page, log, wait_sec: int = 90) -> bool:
         return False
     if "okta.com" not in page.url or not _MFA_TEXT.search(body):
         return False
+    global MFA_BLOCKED
+    if re.search(r"limit of sms|too many (sms|requests)|try again later", body, re.I):
+        log("FedEx says the SMS request limit is reached -- NOT requesting another code. "
+            "Will wait before trying again.")
+        MFA_BLOCKED = True
+        try:
+            send_slack("⚠️ FedEx monitor: SMS verification limit reached. Pausing 45 min before retrying.")
+        except Exception:
+            pass
+        return False
     log("Okta is asking for a verification code (2FA).")
     started = time.time() - 3  # a code that landed just before we clicked still counts
     scope = find_login_scope(page, log, wait_sec=2)
@@ -539,6 +553,7 @@ def handle_mfa(page, log, wait_sec: int = 90) -> bool:
         page.wait_for_timeout(1000)
     if not code:
         log(f"No SMS code arrived within {wait_sec}s.")
+        MFA_BLOCKED = True
         _dump_login_page(page, log)
         try:
             send_slack("⚠️ FedEx monitor is waiting for a verification (2FA) code and none arrived. "
@@ -573,6 +588,7 @@ def handle_mfa(page, log, wait_sec: int = 90) -> bool:
         return True
     except Exception as e:
         log(f"Entering the 2FA code failed: {e!r}")
+        MFA_BLOCKED = True
         _dump_login_page(page, log)
         return False
 
@@ -1389,6 +1405,17 @@ def run_once(headless: bool, dry_run: bool) -> int:
     return 0 if ok else 1
 
 
+def wait_for_mfa_cooldown(log, minutes: int = 45) -> None:
+    """After a failed 2FA step: make no login attempts for `minutes` so FedEx's SMS
+    limit can reset, then return (caller exits; systemd restarts with a clean browser)."""
+    global MFA_BLOCKED
+    log(f"2FA step failed -- pausing {minutes} min before any further login attempt.")
+    end = time.time() + minutes * 60
+    while time.time() < end:
+        time.sleep(30)
+    MFA_BLOCKED = False
+
+
 def wait_for_env_change(log, max_hours: int = 12) -> None:
     """After a rejected password: do nothing (no more login attempts) until .env is
     edited, then return so the caller exits and systemd restarts us with the new
@@ -1548,8 +1575,8 @@ def run_watch(dry_run: bool, headless: bool, full_interval_min: int = 20,
                     return True
                 consecutive_failures += 1
                 send_failure_alert(fail_reason)
-                if CREDENTIALS_REJECTED:
-                    break  # never retry a rejected password
+                if CREDENTIALS_REJECTED or MFA_BLOCKED:
+                    break  # never retry a rejected password / a failed 2FA (resends the SMS)
                 if attempt < max_consecutive_failures:
                     log(f"Login attempt {attempt}/{max_consecutive_failures} failed -- "
                         f"retrying in {LOGIN_RETRY_BACKOFF_SEC}s.")
@@ -1572,6 +1599,8 @@ def run_watch(dry_run: bool, headless: bool, full_interval_min: int = 20,
             if not login_with_retries(close_old=False):
                 if CREDENTIALS_REJECTED:
                     wait_for_env_change(log)
+                elif MFA_BLOCKED:
+                    wait_for_mfa_cooldown(log)
                 # Every attempt failed -- exit non-zero so systemd (Restart=always)
                 # starts the whole process over with a clean browser rather than
                 # looping forever inside one already-struggling run.
