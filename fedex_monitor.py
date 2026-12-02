@@ -521,7 +521,12 @@ def handle_mfa(page, log, wait_sec: int = 90) -> bool:
         if send.count() > 0:
             started = time.time() - 3
             send.click(timeout=8000)
+            log("Clicked the 'send code' button.")
             page.wait_for_timeout(1500)
+        else:
+            btns = scope.locator('input[type="submit"], button, a.button, a[role="button"]').evaluate_all(
+                "els => els.map(e => (e.value || e.innerText || e.textContent || '').trim().slice(0, 60))")
+            log(f"No 'send code' button matched. Buttons on page: {btns}")
     except Exception as e:
         log(f"Could not click the 'send code' button (may not be needed): {e!r}")
 
