@@ -559,7 +559,21 @@ def handle_mfa(page, log, wait_sec: int = 90) -> bool:
             started = time.time() - 3
             send.click(timeout=8000)
             log("Clicked the 'send code' button.")
-            page.wait_for_timeout(1500)
+            page.wait_for_timeout(2500)
+            try:
+                after = page.locator("body").inner_text(timeout=3000)
+            except Exception:
+                after = ""
+            if re.search(r"limit of sms|too many (sms|requests)", after, re.I):
+                log("FedEx refused the SMS request (limit reached). Stopping -- no more requests "
+                    "for 45 min.")
+                MFA_BLOCKED = True
+                try:
+                    send_slack("⚠️ FedEx monitor: SMS verification limit still active. "
+                               "Pausing 45 min, then it will try once more.")
+                except Exception:
+                    pass
+                return False
         else:
             btns = scope.locator('input[type="submit"], button, a.button, a[role="button"]').evaluate_all(
                 "els => els.map(e => (e.value || e.innerText || e.textContent || '').trim().slice(0, 60))")
