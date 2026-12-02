@@ -71,6 +71,11 @@ from pickup_risk import load_manifest, find_at_risk, format_at_risk_table, build
 
 HERE = Path(__file__).resolve().parent
 STORAGE_STATE_PATH = HERE / "storage_state.json"
+# Okta-only cookies saved after a successful login (incl. 2FA). Lets the next login present
+# "this device was already verified" to PurpleID so it asks for an SMS code far less often.
+# Deliberately contains NO FedEx application cookies, so it cannot recreate the stale-session
+# collision described in run_watch() -- only purpleid.okta.com's own cookies are kept.
+OKTA_TRUST_PATH = HERE / "okta_trust.json"
 DOWNLOAD_DIR = HERE / "downloads"
 STATE_DB = HERE / "state.db"
 
@@ -484,6 +489,24 @@ def _dump_login_page(page, log) -> None:
         log(f"Could not save the login page HTML: {e!r}")
 
 
+def _save_okta_trust(page, log) -> None:
+    """After a successful login, keep only the Okta cookies/localStorage for next time."""
+    try:
+        import json
+        st = page.context.storage_state()
+        keep = {
+            "cookies": [c for c in st.get("cookies", []) if "okta.com" in c.get("domain", "")],
+            "origins": [o for o in st.get("origins", []) if "okta.com" in o.get("origin", "")],
+        }
+        if not keep["cookies"]:
+            return
+        OKTA_TRUST_PATH.write_text(json.dumps(keep))
+        os.chmod(OKTA_TRUST_PATH, 0o600)
+        log(f"Saved Okta device-trust cookies ({len(keep['cookies'])}) for the next login.")
+    except Exception as e:
+        log(f"Could not save Okta device-trust cookies (harmless): {e!r}")
+
+
 MFA_CODE_PATH = HERE / "mfa_code.json"
 _MFA_TEXT = re.compile(r"verify with your phone|receive a code|verification code|"
                        r"enter (the )?code|text message|sms", re.I)
@@ -674,6 +697,7 @@ def attempt_credential_login(page, log) -> bool:
         return False
 
     log("Automatic login succeeded.")
+    _save_okta_trust(page, log)
     return True
 
 
@@ -1361,6 +1385,8 @@ def run_once(headless: bool, dry_run: bool) -> int:
         # symptoms seen 2026-10-19.
         if not have_creds and STORAGE_STATE_PATH.exists():
             ctx_kwargs["storage_state"] = str(STORAGE_STATE_PATH)
+        elif have_creds and OKTA_TRUST_PATH.exists():
+            ctx_kwargs["storage_state"] = str(OKTA_TRUST_PATH)  # Okta-only cookies
         ctx = browser.new_context(**ctx_kwargs)
         page = ctx.new_page()
 
@@ -1548,6 +1574,8 @@ def run_watch(dry_run: bool, headless: bool, full_interval_min: int = 20,
             # brand new login is exactly the kind of thing that could cause that.
             if not have_creds and STORAGE_STATE_PATH.exists():
                 ctx_kwargs["storage_state"] = str(STORAGE_STATE_PATH)
+            elif have_creds and OKTA_TRUST_PATH.exists():
+                ctx_kwargs["storage_state"] = str(OKTA_TRUST_PATH)  # Okta-only cookies
             ctx = browser.new_context(**ctx_kwargs)
             page = ctx.new_page()
             result = goto_pickup_manifest(ctx, page, log)

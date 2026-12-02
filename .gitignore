@@ -10,3 +10,4 @@ __pycache__/
 *.pyc
 groundcloud/state.json
 mfa_code.json
+okta_trust.json
