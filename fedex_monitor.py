@@ -552,6 +552,8 @@ def handle_mfa(page, log, wait_sec: int = 90) -> bool:
     if "okta.com" not in page.url or not _MFA_TEXT.search(body):
         return False
     global MFA_BLOCKED
+    if MFA_BLOCKED:
+        return False  # already failed once in this run -- never request a second SMS
     if re.search(r"limit of sms|too many (sms|requests)|try again later", body, re.I):
         log("FedEx says the SMS request limit is reached -- NOT requesting another code. "
             "Will wait before trying again.")
@@ -901,12 +903,27 @@ def goto_pickup_manifest(ctx, page, log):
         try:
             page.wait_for_selector('iframe[title="FCC Links"]', timeout=20000)
         except PWTimeout:
-            log(f"'FCC Links' iframe never appeared. Current URL: {page.url!r}, "
-                f"title: {page.title()!r}. iframes present: "
-                + str(page.locator("iframe").evaluate_all(
-                    "els => els.map(e => ({id: e.id, title: e.title, name: e.name}))"
-                )))
-            return None
+            # The portal can bounce to Okta AFTER the "Appears logged in" check above
+            # (seen 2026-12-03 with saved Okta cookies: the 2FA page showed up late).
+            # If so, answer the 2FA prompt here, then carry on.
+            recovered = False
+            if "okta.com" in page.url:
+                log("Redirected to Okta after the portal loaded -- checking for a 2FA prompt.")
+                if handle_mfa(page, log):
+                    try:
+                        page.wait_for_selector('iframe[title="FCC Links"]', timeout=30000)
+                        recovered = True
+                    except PWTimeout:
+                        pass
+            if not recovered:
+                log(f"'FCC Links' iframe never appeared. Current URL: {page.url!r}, "
+                    f"title: {page.title()!r}. iframes present: "
+                    + str(page.locator("iframe").evaluate_all(
+                        "els => els.map(e => ({id: e.id, title: e.title, name: e.name}))"
+                    )))
+                if MFA_BLOCKED:
+                    return "LOGGED_OUT"  # treated as a login failure -> no retry storm, cooldown
+                return None
 
         # The homepage's tiles are each their own iframe; "FedEx Customer Connection"
         # lives inside the one titled "FCC Links" and opens the app in a NEW tab.
