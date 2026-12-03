@@ -489,6 +489,21 @@ def _dump_login_page(page, log) -> None:
         log(f"Could not save the login page HTML: {e!r}")
 
 
+def _proxy_kwargs() -> dict:
+    """Optional: send ONLY the browser's traffic out through another IP address.
+    Set FEDEX_PROXY in .env, e.g.  socks5://127.0.0.1:1080  or  http://host:port.
+    For an authenticated proxy also set FEDEX_PROXY_USER / FEDEX_PROXY_PASS. Unset = no proxy
+    (the default, so nothing changes unless you opt in)."""
+    server = os.environ.get("FEDEX_PROXY", "").strip()
+    if not server:
+        return {}
+    px = {"server": server}
+    if os.environ.get("FEDEX_PROXY_USER"):
+        px["username"] = os.environ["FEDEX_PROXY_USER"]
+        px["password"] = os.environ.get("FEDEX_PROXY_PASS", "")
+    return {"proxy": px}
+
+
 def _save_okta_trust(page, log) -> None:
     """After a successful login, keep only the Okta cookies/localStorage for next time."""
     try:
@@ -1384,7 +1399,7 @@ def run_once(headless: bool, dry_run: bool) -> int:
         # older/complex JS apps -- this ICEfaces app (a 2000s-era JSF AJAX framework)
         # is exactly that kind of app. Requires `playwright install chromium` once
         # (headless_shell is downloaded by default; the full chromium channel is not).
-        browser = p.chromium.launch(headless=headless, channel="chromium")
+        browser = p.chromium.launch(headless=headless, channel="chromium", **_proxy_kwargs())
         # FedEx serves a MOBILE layout to this script (onclick handlers under
         # "ice.mobi.*") -- forcing a desktop UA/viewport was tried and made things
         # worse (the content pane stopped rendering within any reasonable wait), so
@@ -1555,7 +1570,7 @@ def run_watch(dry_run: bool, headless: bool, full_interval_min: int = 20,
         # chromium_headless_shell default, which consistently failed to render this
         # ICEfaces app's AJAX-driven manifest form while manual logins in a real
         # browser worked every time (confirmed 2026-10-20).
-        browser = p.chromium.launch(headless=headless, channel="chromium")
+        browser = p.chromium.launch(headless=headless, channel="chromium", **_proxy_kwargs())
         ctx = None
         fcc_page = None
 
