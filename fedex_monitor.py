@@ -504,6 +504,26 @@ def _proxy_kwargs() -> dict:
     return {"proxy": px}
 
 
+def _log_failed_requests(ctx, log, limit: int = 25) -> None:
+    """Only when FEDEX_PROXY is set: log which browser requests fail or get 4xx/5xx through the
+    proxy (e.g. Okta's script/CDN hosts being blocked), so a half-rendered sign-in page is
+    explainable. Capped so it can't flood the journal."""
+    if not os.environ.get("FEDEX_PROXY"):
+        return
+    seen = {"n": 0}
+
+    def _emit(msg):
+        if seen["n"] < limit:
+            seen["n"] += 1
+            log(f"[proxy-debug] {msg}")
+
+    try:
+        ctx.on("requestfailed", lambda r: _emit(f"FAILED {r.url[:120]} -- {r.failure}"))
+        ctx.on("response", lambda r: _emit(f"HTTP {r.status} {r.url[:120]}") if r.status >= 400 else None)
+    except Exception:
+        pass
+
+
 def _save_okta_trust(page, log) -> None:
     """After a successful login, keep only the Okta cookies/localStorage for next time."""
     try:
@@ -1445,6 +1465,7 @@ def run_once(headless: bool, dry_run: bool) -> int:
         elif have_creds and OKTA_TRUST_PATH.exists():
             ctx_kwargs["storage_state"] = str(OKTA_TRUST_PATH)  # Okta-only cookies
         ctx = browser.new_context(**ctx_kwargs)
+        _log_failed_requests(ctx, log)
         page = ctx.new_page()
 
         fcc_page = goto_pickup_manifest(ctx, page, log)
@@ -1634,6 +1655,7 @@ def run_watch(dry_run: bool, headless: bool, full_interval_min: int = 20,
             elif have_creds and OKTA_TRUST_PATH.exists():
                 ctx_kwargs["storage_state"] = str(OKTA_TRUST_PATH)  # Okta-only cookies
             ctx = browser.new_context(**ctx_kwargs)
+            _log_failed_requests(ctx, log)
             page = ctx.new_page()
             result = goto_pickup_manifest(ctx, page, log)
             if result in (None, "LOGGED_OUT"):
