@@ -542,7 +542,7 @@ def handle_mfa(page, log, wait_sec: int = 90) -> bool:
             "Will wait before trying again.")
         MFA_BLOCKED = True
         try:
-            send_slack("⚠️ FedEx monitor: SMS verification limit reached. Pausing 45 min before retrying.")
+            send_slack("⚠️ FedEx monitor: SMS verification limit reached. Pausing for the cooldown (3 h by default) before retrying.")
         except Exception:
             pass
         return False
@@ -566,11 +566,11 @@ def handle_mfa(page, log, wait_sec: int = 90) -> bool:
                 after = ""
             if re.search(r"limit of sms|too many (sms|requests)", after, re.I):
                 log("FedEx refused the SMS request (limit reached). Stopping -- no more requests "
-                    "for 45 min.")
+                    "for the cooldown period.")
                 MFA_BLOCKED = True
                 try:
                     send_slack("⚠️ FedEx monitor: SMS verification limit still active. "
-                               "Pausing 45 min, then it will try once more.")
+                               "Pausing 3 h, then it will try once more.")
                 except Exception:
                     pass
                 return False
@@ -1445,7 +1445,7 @@ def run_once(headless: bool, dry_run: bool) -> int:
     return 0 if ok else 1
 
 
-def wait_for_mfa_cooldown(log, minutes: int = 45) -> None:
+def wait_for_mfa_cooldown(log, minutes: int = int(os.environ.get("MFA_COOLDOWN_MIN", "180"))) -> None:
     """After a failed 2FA step: make no login attempts for `minutes` so FedEx's SMS
     limit can reset, then return (caller exits; systemd restarts with a clean browser)."""
     global MFA_BLOCKED
