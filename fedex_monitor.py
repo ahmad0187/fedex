@@ -811,7 +811,10 @@ def goto_pickup_manifest(ctx, page, log):
     today's date, Search already clicked. Returns the Page the manifest ended up on
     (FCC opens in a new tab), "LOGGED_OUT" if the saved session has expired, or None
     if some other step failed."""
-    page.goto(HOMEPAGE_URL, wait_until="domcontentloaded")
+    # A proxy (e.g. an SSH tunnel through a home connection) can be much slower than a direct
+    # connection, so give the first page load longer ONLY when one is configured.
+    page.goto(HOMEPAGE_URL, wait_until="domcontentloaded",
+              timeout=90000 if os.environ.get("FEDEX_PROXY") else 30000)
     page.wait_for_timeout(2000)
 
     # Not logged in yet, this lands on a pre-login "Welcome to MyBizAccount" page with
