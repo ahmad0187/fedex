@@ -911,8 +911,16 @@ def goto_pickup_manifest(ctx, page, log):
             # If so, answer the 2FA prompt here, then carry on.
             recovered = False
             if "okta.com" in page.url:
-                log("Redirected to Okta after the portal loaded -- checking for a 2FA prompt.")
-                if handle_mfa(page, log):
+                log("Redirected to Okta after the portal loaded -- finishing the sign-in there.")
+                try:
+                    okta_body = page.locator("body").inner_text(timeout=3000)
+                except Exception:
+                    okta_body = ""
+                if _MFA_TEXT.search(okta_body):
+                    done = handle_mfa(page, log)  # already past the password: just the 2FA step
+                else:
+                    done = attempt_credential_login(page, log)  # sign-in page: password, then 2FA
+                if done:
                     try:
                         page.wait_for_selector('iframe[title="FCC Links"]', timeout=30000)
                         recovered = True
